@@ -116,7 +116,7 @@ class Worker:
             self.engine_status = text
             print(text, flush=True)
 
-        engine, gpu = load_engine(self.force_engine, status)
+        engine, gpu = load_engine(self.force_engine, status, self.cfg.data_dir.parent / "models")
         self.gpu = gpu
         self.engine = engine
         self.engine_status = "Ready"
@@ -350,7 +350,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", default=str(Path(__file__).with_name("data")))
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--engine", choices=["auto", "gentle"], default=os.environ.get("HUAINIAN_ENGINE", "auto"))
+    parser.add_argument("--engine", choices=["auto", "gentle", "ltx", "liveportrait-cpu"],
+                        default=os.environ.get("HUAINIAN_ENGINE", "auto"))
     args = parser.parse_args()
 
     cfg = Config(Path(args.data), args.port)

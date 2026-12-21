@@ -1,3 +1,17 @@
+# LivePortrait (default face animation)
+onnxruntime-gpu>=1.20
+onnx>=1.16
+scipy>=1.11
+scikit-image>=0.22
+pyyaml>=6
+tyro>=0.8
+rich>=13
+tqdm>=4.66
+imageio>=2.34
+pykalman>=0.9
+huggingface_hub>=0.24
+requests>=2.31
+# LTX-Video (optional engine)
 diffusers>=0.33
 transformers>=4.46
 accelerate>=1.0

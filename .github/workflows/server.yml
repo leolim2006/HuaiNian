@@ -11,7 +11,29 @@ permissions:
   contents: write
 
 jobs:
+  liveportrait-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (CPU)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r server/requirements-base.txt
+          grep -vE "onnxruntime-gpu|diffusers|transformers|accelerate|sentencepiece|protobuf|bitsandbytes" server/requirements-gpu.txt > /tmp/req.txt
+          pip install -r /tmp/req.txt onnxruntime
+      - name: Run LivePortrait on a photo and the sample drawing
+        run: python server/tests/liveportrait_smoke.py /tmp/lp-home /tmp/lp-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: liveportrait-test-output
+          path: /tmp/lp-out
+
   windows-exe:
+    needs: liveportrait-test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
