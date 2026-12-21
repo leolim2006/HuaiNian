@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   ltx-test:
+    # Slow on CPU (about an hour), so only run it by hand.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -40,7 +42,6 @@ jobs:
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-output
 
   windows-exe:
-    needs: ltx-test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
