@@ -362,7 +362,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", default=str(Path(__file__).with_name("data")))
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--engine", choices=["auto", "gentle", "ltx", "liveportrait-cpu"],
+    parser.add_argument("--engine", choices=["auto", "gentle", "ltx", "liveportrait", "liveportrait-cpu"],
                         default=os.environ.get("HUAINIAN_ENGINE", "auto"))
     args = parser.parse_args()
 

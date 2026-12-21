@@ -493,10 +493,12 @@ def detect_gpu() -> Tuple[bool, float, str]:
     props = torch.cuda.get_device_properties(0)
     vram = props.total_memory / 1024**3
     # A "6 GB" card reports slightly under 6 GiB, so the cut-off sits a little lower.
-    return vram >= 3.5, vram, f"{props.name}, {vram:.1f} GB"
+    return vram >= 5.5, vram, f"{props.name}, {vram:.1f} GB"
 
 
 def load_engine(force: str | None, status: Callable[[str], None], home: Path | None = None):
+    """Default: LTX-Video (compact 8-bit/4-bit mode on 6-10 GB cards).
+    LivePortrait is kept as an option: --engine liveportrait."""
     home = home or Path(__file__).with_name("models")
     if force == "gentle":
         return GentleMotionEngine(), "Forced gentle mode"
@@ -505,13 +507,14 @@ def load_engine(force: str | None, status: Callable[[str], None], home: Path | N
         return FaceOrGentleEngine(LivePortraitEngine(home, status, force_cpu=True)), "CPU test"
     if not usable:
         return GentleMotionEngine(), desc
-    if force == "ltx":
+    if force == "liveportrait":
         try:
-            return LTXEngine(vram, status), desc
+            return FaceOrGentleEngine(LivePortraitEngine(home, status)), desc
         except Exception as exc:
-            return GentleMotionEngine(), f"LTX-Video failed to load, using gentle motion: {exc}"
+            print(f"LivePortrait failed to load: {exc!r}", flush=True)
+            return GentleMotionEngine(), f"LivePortrait failed to load, using gentle motion: {exc}"
     try:
-        return FaceOrGentleEngine(LivePortraitEngine(home, status)), desc
-    except Exception as exc:  # download failure etc.
-        print(f"LivePortrait failed to load: {exc!r}", flush=True)
-        return GentleMotionEngine(), f"LivePortrait failed to load, using gentle motion: {exc}"
+        return LTXEngine(vram, status), desc
+    except Exception as exc:  # out of memory, download failure, etc.
+        print(f"LTX-Video failed to load: {exc!r}", flush=True)
+        return GentleMotionEngine(), f"AI model failed to load, using gentle motion: {exc}"
