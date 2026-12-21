@@ -12,6 +12,28 @@ struct AIGenerateView: View {
     @State private var health: AIHealth?
     @State private var showStudio = false
     @State private var client: AIClient?
+    @State private var markFaces = false
+    @State private var marks: [FaceMark] = []
+    @State private var markSize: Double = 0.16
+
+    /// A face the user tapped: centre and size as fractions of the photo width/height.
+    struct FaceMark: Identifiable {
+        let id = UUID()
+        var x: Double
+        var y: Double
+    }
+
+    private var photoAspect: Double {
+        photo.size.height > 0 ? Double(photo.size.width / photo.size.height) : 1
+    }
+
+    /// Boxes sent to the server: [x, y, w, h] in fractions of the photo.
+    private var faceBoxes: [[Double]] {
+        guard markFaces else { return [] }
+        let w = markSize
+        let h = markSize * photoAspect
+        return marks.map { [max(0, $0.x - w / 2), max(0, $0.y - h / 2), w, h] }
+    }
 
     enum Phase: Equatable {
         case idle
@@ -23,12 +45,12 @@ struct AIGenerateView: View {
     }
 
     private let ideas = [
-        "Everyone smiles and waves",
         "Laughing together",
-        "Gentle breeze, hair moving softly",
-        "Candles flicker and confetti falls",
-        "A slow, happy hug",
-        "Eyes blink, warm smiles"
+        "Sweet, shy smile",
+        "Wink",
+        "Talking and singing",
+        "Surprised, wow",
+        "Shaking head no"
     ]
 
     private var isBusy: Bool {
@@ -47,6 +69,7 @@ struct AIGenerateView: View {
                         resultActions
                     } else {
                         promptCard
+                        facesCard
                         progressCard
                         generateButton
                     }
@@ -85,6 +108,8 @@ struct AIGenerateView: View {
             if case .done(let url, let aspect) = phase {
                 LoopingVideoView(url: url)
                     .aspectRatio(aspect, contentMode: .fit)
+            } else if markFaces && !isBusy {
+                markablePhoto
             } else {
                 Image(uiImage: photo)
                     .resizable()
@@ -108,9 +133,63 @@ struct AIGenerateView: View {
         .shadow(color: .black.opacity(0.12), radius: 10, y: 5)
     }
 
+    /// Tap to add a face, tap a circle to remove it.
+    private var markablePhoto: some View {
+        Color.clear
+            .aspectRatio(photoAspect, contentMode: .fit)
+            .overlay {
+                Image(uiImage: photo).resizable().scaledToFill()
+            }
+            .overlay {
+                GeometryReader { geo in
+                    ZStack {
+                        ForEach(marks) { mark in
+                            Circle()
+                                .stroke(Theme.accentLight, lineWidth: 3)
+                                .background(Circle().fill(Theme.accent.opacity(0.18)))
+                                .frame(width: geo.size.width * markSize, height: geo.size.width * markSize)
+                                .position(x: geo.size.width * mark.x, y: geo.size.height * mark.y)
+                                .onTapGesture { marks.removeAll { $0.id == mark.id } }
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .contentShape(Rectangle())
+                    .gesture(SpatialTapGesture().onEnded { value in
+                        guard marks.count < 8 else { return }
+                        marks.append(FaceMark(x: value.location.x / geo.size.width,
+                                              y: value.location.y / geo.size.height))
+                    })
+                }
+            }
+            .clipped()
+    }
+
+    private var facesCard: some View {
+        CardSection(title: "Faces", systemImage: "face.smiling") {
+            Toggle("Mark the faces myself", isOn: $markFaces.animation())
+                .disabled(isBusy)
+            Text(markFaces
+                 ? "Tap the middle of each face in the picture above. Tap a circle to remove it. Use this for drawings and cartoons."
+                 : "Faces in real photos are found automatically. For drawings or cartoons, turn this on and tap each face.")
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+            if markFaces {
+                HStack {
+                    Image(systemName: "circle").font(.caption)
+                    Slider(value: $markSize, in: 0.05...0.4)
+                    Image(systemName: "circle").font(.title3)
+                }
+                .foregroundStyle(Theme.muted)
+                Text(marks.isEmpty ? "No faces marked yet" : "\(marks.count) face\(marks.count == 1 ? "" : "s") marked")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(marks.isEmpty ? .orange : Theme.ink)
+            }
+        }
+    }
+
     private var promptCard: some View {
         CardSection(title: "What should happen?", systemImage: "text.bubble") {
-            TextField("e.g. everyone smiles and waves", text: $prompt, axis: .vertical)
+            TextField("e.g. laughing together", text: $prompt, axis: .vertical)
                 .lineLimit(2...4)
                 .disabled(isBusy)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -222,7 +301,7 @@ struct AIGenerateView: View {
         self.client = client
         phase = .sending
         do {
-            var job = try await client.submit(photo: photo, prompt: prompt, seconds: seconds)
+            var job = try await client.submit(photo: photo, prompt: prompt, seconds: seconds, faces: faceBoxes)
             while !job.isFinished {
                 phase = .waiting(jobID: job.id, progress: job.progress, message: job.message, position: job.position)
                 try await Task.sleep(for: .seconds(2))

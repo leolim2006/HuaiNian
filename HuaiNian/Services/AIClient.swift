@@ -144,7 +144,8 @@ final class AIClient {
         throw lastError
     }
 
-    func submit(photo: UIImage, prompt: String, seconds: Double) async throws -> AIJob {
+    /// `faces`: optional boxes the user tapped, each [x, y, width, height] as fractions of the photo.
+    func submit(photo: UIImage, prompt: String, seconds: Double, faces: [[Double]] = []) async throws -> AIJob {
         let base = try await ensureBase()
         let image = MediaStore.normalize(photo, maxPixel: 1280)
         guard let jpeg = image.jpegData(compressionQuality: 0.9) else { throw AIError.server("The photo couldn't be prepared.") }
@@ -156,6 +157,9 @@ final class AIClient {
         }
         field("prompt", prompt)
         field("seconds", String(format: "%.1f", seconds))
+        if !faces.isEmpty, let json = try? JSONEncoder().encode(faces), let text = String(data: json, encoding: .utf8) {
+            field("faces", text)
+        }
         body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
         body.append(jpeg)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)

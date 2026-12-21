@@ -428,7 +428,8 @@ class LivePortraitEngine:
         padded = cv2.copyMakeBorder(rgb, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
         square = padded[sy1 + pad: sy1 + pad + side, sx1 + pad: sx1 + pad + side]
         frames = self._run(square, template, tmp, f"drawn{k}", do_crop=False)
-        frames = [cv2.resize(f, (side, side), interpolation=cv2.INTER_AREA) for f in frames]
+        frames = [cv2.resize(f, (side, side), interpolation=cv2.INTER_CUBIC) for f in frames]
+        frames = [self._restore_drawing(f, square) for f in frames]
         # Keep only the part inside the photo.
         rx1, ry1 = max(0, sx1), max(0, sy1)
         rx2, ry2 = min(w, sx1 + side), min(h, sy1 + side)
@@ -436,6 +437,18 @@ class LivePortraitEngine:
         frames = [f[oy: oy + (ry2 - ry1), ox: ox + (rx2 - rx1)] for f in frames]
         mask = self._ellipse_mask(ry2 - ry1, rx2 - rx1, (x1 + x2) / 2 - rx1, (y1 + y2) / 2 - ry1, x2 - x1, y2 - y1)
         return (rx1, ry1, rx2, ry2), frames, mask
+
+    @staticmethod
+    def _restore_drawing(frame: np.ndarray, source: np.ndarray) -> np.ndarray:
+        """The face model was trained on photos, so on line art it softens lines and adds grey.
+        Match the original drawing's tones and sharpen the lines back."""
+        import cv2
+        from skimage.exposure import match_histograms
+
+        matched = match_histograms(frame, source, channel_axis=-1)
+        matched = np.clip(matched, 0, 255).astype(np.uint8)
+        soft = cv2.GaussianBlur(matched, (0, 0), 1.2)
+        return cv2.addWeighted(matched, 1.6, soft, -0.6, 0)
 
     @staticmethod
     def _blend(base, face_frames, region, mask):

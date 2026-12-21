@@ -166,9 +166,9 @@ struct AIStudioView: View {
     private var howCard: some View {
         CardSection(title: "Tips", systemImage: "lightbulb") {
             VStack(alignment: .leading, spacing: 8) {
-                Text("• Short, simple prompts work best: \"everyone smiles and waves\".")
-                Text("• The first video after the laptop starts is slower while the model loads.")
-                Text("• A clip takes about 1 to 5 minutes, depending on the graphics card.")
+                Text("• Your AI animates faces: laugh, smile, wink, talk, surprised. The rest of the photo stays still, so it lines up with the print.")
+                Text("• Real photos: faces are found automatically. Drawings: turn on \"Mark the faces myself\" and tap each face.")
+                Text("• The first clip after the laptop starts is slower while the model loads.")
                 Text("• To use it away from home, turn on \"Share over internet\" in the tray menu, then pair again.")
             }
             .font(.footnote)

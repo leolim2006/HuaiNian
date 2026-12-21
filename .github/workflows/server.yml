@@ -35,7 +35,6 @@ jobs:
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-output
 
   windows-exe:
-    needs: liveportrait-test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
