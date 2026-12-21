@@ -89,27 +89,32 @@ class LTXEngine:
             pipe.enable_model_cpu_offload()
             self.mode = "offload"
         else:
-            # Laptop GPUs (6-10 GB) usually come with 16 GB of RAM. Loading the transformer and the
-            # big T5 text encoder in 4-bit cuts the model from about 14 GB to about 4 GB, so it fits
-            # both the graphics card and normal memory without swapping.
+            # Laptop GPUs (6-10 GB) usually come with 16 GB of RAM. Compressing the model cuts it
+            # from about 14 GB to about 5 GB, so it fits the graphics card and normal memory
+            # without swapping.
             pipe = None
+            from diffusers import BitsAndBytesConfig as DiffusersBnb
             from diffusers.quantizers import PipelineQuantizationConfig
+            from transformers import BitsAndBytesConfig as TransformersBnb
 
-            status("Loading the AI in compact 4-bit mode for a 6-10 GB graphics card…")
+            status("Loading the AI in compact mode for a 6-10 GB graphics card…")
+            # The text encoder only reads the prompt, so 4-bit barely changes the video.
+            # The transformer draws every frame, so it keeps 8-bit for quality.
             quant = PipelineQuantizationConfig(
-                quant_backend="bitsandbytes_4bit",
-                quant_kwargs={
-                    "load_in_4bit": True,
-                    "bnb_4bit_quant_type": "nf4",
-                    "bnb_4bit_compute_dtype": torch.bfloat16,
-                },
-                components_to_quantize=["transformer", "text_encoder"],
+                quant_mapping={
+                    "transformer": DiffusersBnb(load_in_8bit=True),
+                    "text_encoder": TransformersBnb(
+                        load_in_4bit=True,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_compute_dtype=torch.bfloat16,
+                    ),
+                }
             )
             pipe = LTXImageToVideoPipeline.from_pretrained(
                 self.MODEL_ID, quantization_config=quant, torch_dtype=torch.bfloat16
             )
             pipe.enable_model_cpu_offload()
-            self.mode = "compact 4-bit"
+            self.mode = "compact: video 8-bit, text 4-bit"
         pipe.vae.enable_tiling()
         self.pipe = pipe
         if vram_gb >= 12:
