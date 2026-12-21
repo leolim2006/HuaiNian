@@ -72,6 +72,7 @@ class Runtime:
         self.proc: subprocess.Popen | None = None
         self.status = "Starting"
         self.ready = False
+        self.crashes = 0
         self.lock = threading.Lock()
 
     def set_status(self, text: str):
@@ -156,8 +157,17 @@ class Runtime:
                 self.set_status(("Running · " if self.ready else "Loading · ") + str(info.get("engine")))
             time.sleep(3)
         if self.proc is not None:
+            # The server stopped without being asked to: restart it, a few times at most.
             self.ready = False
-            self.set_status("Stopped")
+            self.crashes += 1
+            if self.crashes <= 3:
+                self.set_status("Server stopped unexpectedly, restarting…")
+                with self.lock:
+                    self.proc = None
+                time.sleep(5)
+                self.start()
+            else:
+                self.set_status("Server keeps stopping. See server.log in the logs folder.")
 
     def health(self) -> dict | None:
         try:
@@ -169,6 +179,7 @@ class Runtime:
             return None
 
     def stop(self):
+        self.crashes = 0
         with self.lock:
             proc, self.proc = self.proc, None
         if proc and proc.poll() is None:

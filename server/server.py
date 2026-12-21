@@ -340,6 +340,10 @@ code{{background:#f3ebe0;padding:3px 8px;border-radius:8px;font-size:18px}} p{{c
 
 def main():
     if os.name == "nt":
+        # If the process ever crashes, exit quietly instead of showing a Windows error box.
+        # The tray app notices and restarts the server.
+        import ctypes
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
         # The default Windows event loop logs harmless "connection reset" tracebacks when a phone disconnects.
         import asyncio
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
