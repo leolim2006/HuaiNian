@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -26,6 +29,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -80; tail -60 build.log; exit 1; }
           echo "Warnings: $(grep -c 'warning:' build.log || true)"
+          grep 'warning:' build.log | sort -u || true
 
       - name: Package unsigned IPA
         run: |
@@ -43,3 +47,12 @@ jobs:
         with:
           name: build-log
           path: build.log
+
+      - name: Publish IPA as release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest HuaiNian-unsigned.ipa --title "HuaiNian (latest build)" \
+            --notes "Unsigned build from ${GITHUB_SHA::7}. Install with Sideloadly." --target "$GITHUB_SHA"
