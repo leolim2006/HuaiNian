@@ -1,0 +1,7 @@
+server/data/
+server/launcher/uv.exe
+__pycache__/
+*.pyc
+build/
+dist/
+*.xcodeproj/

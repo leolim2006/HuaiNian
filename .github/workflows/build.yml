@@ -2,6 +2,9 @@ name: Build HuaiNian
 
 on:
   push:
+    paths-ignore:
+      - "server/**"
+      - ".github/workflows/server.yml"
   workflow_dispatch:
 
 permissions:
