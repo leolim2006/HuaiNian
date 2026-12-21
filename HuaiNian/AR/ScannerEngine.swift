@@ -268,10 +268,10 @@ final class ScannerEngine: NSObject, ARSCNViewDelegate, ARSessionDelegate {
                 self.emit(.failed("The animation for “\(player.snapshot.title)” couldn't be loaded."))
                 return
             }
-            self.lock.lock()
-            player.animation = animation
-            let tracked = player.isTracked
-            self.lock.unlock()
+            let tracked = self.lock.withLock { () -> Bool in
+                player.animation = animation
+                return player.isTracked
+            }
             player.reveal()
             if tracked { self.emit(.found(player.id)) }
         }
