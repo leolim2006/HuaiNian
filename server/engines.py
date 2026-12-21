@@ -172,6 +172,7 @@ class LTXDistilledEngine:
     is_ai = True
     BASE = "Lightricks/LTX-Video"
     FILE = "https://huggingface.co/Lightricks/LTX-Video/blob/main/ltxv-2b-0.9.8-distilled.safetensors"
+    SCHEDULER_REPO = "Lightricks/LTX-Video-0.9.7-distilled"
     TIMESTEPS = [1000, 993, 987, 981, 975, 909, 725, 0.03]
 
     def __init__(self, vram_gb: float, status: Callable[[str], None], device: str = "cuda", quantize: bool = True):
@@ -199,8 +200,14 @@ class LTXDistilledEngine:
             text_encoder = T5EncoderModel.from_pretrained(self.BASE, subfolder="text_encoder", torch_dtype=dtype)
             self.mode = "distilled"
         vae = AutoencoderKLLTXVideo.from_single_file(self.FILE, torch_dtype=dtype)
+        from diffusers import FlowMatchEulerDiscreteScheduler
+
+        # The base repo's scheduler expects 30+ shifted steps; the distilled model needs the
+        # scheduler settings Lightricks ships with its distilled releases (a small config file).
+        scheduler = FlowMatchEulerDiscreteScheduler.from_pretrained(self.SCHEDULER_REPO, subfolder="scheduler")
         pipe = LTXConditionPipeline.from_pretrained(
-            self.BASE, transformer=transformer, text_encoder=text_encoder, vae=vae, torch_dtype=dtype)
+            self.BASE, transformer=transformer, text_encoder=text_encoder, vae=vae,
+            scheduler=scheduler, torch_dtype=dtype)
         if device == "cuda":
             pipe.enable_model_cpu_offload()
         pipe.vae.enable_tiling()
