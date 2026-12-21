@@ -220,7 +220,7 @@ class LivePortraitEngine:
         )
         crop = CropConfig(flag_force_cpu=not gpu, det_thresh=0.15)
         self.pipe = LivePortraitPipeline(inference_cfg=inference, crop_cfg=crop)
-        self.templates = self.repo / "assets" / "examples" / "driving"
+        self.templates = self._prepare_templates(home, self.repo / "assets" / "examples" / "driving")
         if gpu:
             name = torch.cuda.get_device_properties(0).name
             self.name = f"LivePortrait faces on {name}"
@@ -269,6 +269,26 @@ class LivePortraitEngine:
             allow_patterns=["insightface/*", "liveportrait/*"],
         )
 
+    @staticmethod
+    def _prepare_templates(home: Path, source: Path) -> Path:
+        """The bundled .pkl templates use an older format. Add the eye/lip lists the pipeline expects."""
+        import pickle
+
+        target = home / "templates"
+        target.mkdir(parents=True, exist_ok=True)
+        for pkl in source.glob("*.pkl"):
+            out = target / pkl.name
+            if out.exists():
+                continue
+            with open(pkl, "rb") as f:
+                data = pickle.load(f)
+            n = int(data.get("n_frames", len(data.get("motion", []))))
+            data.setdefault("c_eyes_lst", [None] * n)
+            data.setdefault("c_lip_lst", [None] * n)
+            with open(out, "wb") as f:
+                pickle.dump(data, f)
+        return target
+
     # ---- generation
 
     def pick_template(self, prompt: str) -> Path:
@@ -290,10 +310,10 @@ class LivePortraitEngine:
                 boxes.append((x1, y1, x2, y2))
         return boxes[: self.MAX_FACES]
 
-    def generate(self, image: Image.Image, prompt: str, seconds: float, progress: Progress) -> Frames:
+    def generate(self, image: Image.Image, prompt: str, seconds: float, progress: Progress,
+                 faces: list | None = None) -> Frames:
+        """faces: optional boxes tapped in the app, each [x, y, w, h] as fractions of the photo."""
         import cv2
-        import imageio_ffmpeg
-        from src.config.argument_config import ArgumentConfig
 
         rgb = np.array(image.convert("RGB"))
         h0, w0 = rgb.shape[:2]
@@ -301,8 +321,14 @@ class LivePortraitEngine:
         if scale < 1:
             rgb = cv2.resize(rgb, (int(w0 * scale) // 2 * 2, int(h0 * scale) // 2 * 2), interpolation=cv2.INTER_AREA)
         h, w = rgb.shape[:2]
-        progress(0.05, "Looking for faces")
-        boxes = self.find_faces(rgb)
+
+        if faces:
+            boxes = []
+            for fx, fy, fw, fh in faces[: self.MAX_FACES]:
+                boxes.append((fx * w, fy * h, (fx + fw) * w, (fy + fh) * h))
+        else:
+            progress(0.05, "Looking for faces")
+            boxes = self.find_faces(rgb)
         if not boxes:
             raise NoFacesFound()
 
@@ -314,27 +340,18 @@ class LivePortraitEngine:
 
         base = None
         with tempfile.TemporaryDirectory() as tmp:
-            for k, (x1, y1, x2, y2) in enumerate(boxes):
+            for k, box in enumerate(boxes):
                 progress(0.1 + 0.8 * k / len(boxes), f"Animating face {k + 1} of {len(boxes)}")
-                cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-                side = max(x2 - x1, y2 - y1) * 2.8
-                rx1, ry1 = int(max(0, cx - side / 2)), int(max(0, cy - side / 2.2))
-                rx2, ry2 = int(min(w, cx + side / 2)), int(min(h, cy + side / 1.8))
-                region = rgb[ry1:ry2, rx1:rx2]
-                src = os.path.join(tmp, f"face{k}.jpg")
-                cv2.imwrite(src, region[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 97])
-                out_dir = os.path.join(tmp, f"out{k}")
-                args = ArgumentConfig(source=src, driving=str(template), output_dir=out_dir)
                 try:
-                    wfp, _ = self.pipe.execute(args)
-                except Exception as exc:  # one face failing shouldn't spoil the rest
-                    print(f"Face {k + 1} skipped: {exc}", flush=True)
-                    continue
-
-                reader = imageio_ffmpeg.read_frames(wfp)
-                meta = next(reader)
-                fw, fh = meta["size"]
-                face_frames = [np.frombuffer(b, dtype=np.uint8).reshape(fh, fw, 3) for b in reader]
+                    region, face_frames, mask = self._animate_photo_face(rgb, box, template, tmp, k)
+                except Exception as photo_error:
+                    # Drawings and cartoons: the face finder can't see them, so animate the
+                    # tapped square directly without LivePortrait's own cropping.
+                    try:
+                        region, face_frames, mask = self._animate_drawn_face(rgb, box, template, tmp, k)
+                    except Exception as exc:
+                        print(f"Face {k + 1} skipped: {photo_error!r} / {exc!r}", flush=True)
+                        continue
                 if not face_frames:
                     continue
                 if base is None:
@@ -342,22 +359,7 @@ class LivePortraitEngine:
                 # Offset each face a little so a group doesn't move in perfect sync.
                 shift = (k * 7) % len(face_frames)
                 face_frames = face_frames[shift:] + face_frames[:shift]
-
-                rh, rw = ry2 - ry1, rx2 - rx1
-                mask = np.zeros((rh, rw), np.float32)
-                fcx, fcy = cx - rx1, cy - ry1
-                axes = (int((x2 - x1) * 0.95), int((y2 - y1) * 1.2))
-                cv2.ellipse(mask, (int(fcx), int(fcy)), axes, 0, 0, 360, 1.0, -1)
-                blur = max(3, int(min(axes) * 0.35) // 2 * 2 + 1)
-                mask = cv2.GaussianBlur(mask, (blur, blur), 0)[..., None]
-
-                for i in range(len(base)):
-                    frame = face_frames[i % len(face_frames)]
-                    if frame.shape[:2] != (rh, rw):
-                        frame = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_LINEAR)
-                    area = base[i][ry1:ry2, rx1:rx2].astype(np.float32)
-                    blended = frame.astype(np.float32) * mask + area * (1 - mask)
-                    base[i][ry1:ry2, rx1:rx2] = blended.astype(np.uint8)
+                self._blend(base, face_frames, region, mask)
 
         if base is None:
             raise NoFacesFound()
@@ -366,10 +368,87 @@ class LivePortraitEngine:
         loop = base + base[-2:0:-1]
         wanted = max(len(loop), int(seconds * fps))
         frames = [loop[i % len(loop)] for i in range(wanted)]
-        # H.264 needs even sizes.
-        frames = [f[: f.shape[0] // 2 * 2, : f.shape[1] // 2 * 2] for f in frames]
+        frames = [f[: f.shape[0] // 2 * 2, : f.shape[1] // 2 * 2] for f in frames]  # H.264 needs even sizes
         progress(0.95, "Finishing the video")
         return frames, fps
+
+    def _run(self, source_rgb: np.ndarray, template: Path, tmp: str, tag: str, do_crop: bool):
+        import cv2
+        import imageio_ffmpeg
+        from src.config.argument_config import ArgumentConfig
+
+        src = os.path.join(tmp, f"{tag}.png")
+        cv2.imwrite(src, source_rgb[..., ::-1])
+        cfg = self.pipe.live_portrait_wrapper.inference_cfg
+        old = (cfg.flag_do_crop, cfg.flag_pasteback)
+        cfg.flag_do_crop, cfg.flag_pasteback = do_crop, do_crop
+        try:
+            wfp, _ = self.pipe.execute(ArgumentConfig(source=src, driving=str(template),
+                                                      output_dir=os.path.join(tmp, f"out-{tag}")))
+        finally:
+            cfg.flag_do_crop, cfg.flag_pasteback = old
+        reader = imageio_ffmpeg.read_frames(wfp)
+        meta = next(reader)
+        fw, fh = meta["size"]
+        return [np.frombuffer(b, dtype=np.uint8).reshape(fh, fw, 3) for b in reader]
+
+    @staticmethod
+    def _ellipse_mask(rh: int, rw: int, fcx: float, fcy: float, fw: float, fh: float):
+        import cv2
+
+        mask = np.zeros((rh, rw), np.float32)
+        axes = (max(4, int(fw * 0.62)), max(4, int(fh * 0.72)))
+        cv2.ellipse(mask, (int(fcx), int(fcy)), axes, 0, 0, 360, 1.0, -1)
+        blur = max(3, int(min(axes) * 0.5) // 2 * 2 + 1)
+        return cv2.GaussianBlur(mask, (blur, blur), 0)[..., None]
+
+    def _animate_photo_face(self, rgb, box, template, tmp, k):
+        """Real photos: LivePortrait finds the face in a region around the box and pastes it back."""
+        h, w = rgb.shape[:2]
+        x1, y1, x2, y2 = box
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        side = max(x2 - x1, y2 - y1) * 2.8
+        rx1, ry1 = int(max(0, cx - side / 2)), int(max(0, cy - side / 2.2))
+        rx2, ry2 = int(min(w, cx + side / 2)), int(min(h, cy + side / 1.8))
+        frames = self._run(rgb[ry1:ry2, rx1:rx2], template, tmp, f"photo{k}", do_crop=True)
+        mask = self._ellipse_mask(ry2 - ry1, rx2 - rx1, cx - rx1, cy - ry1, x2 - x1, y2 - y1)
+        return (rx1, ry1, rx2, ry2), frames, mask
+
+    def _animate_drawn_face(self, rgb, box, template, tmp, k):
+        """Drawings: crop a square around the face the way LivePortrait expects and animate it as is."""
+        import cv2
+
+        h, w = rgb.shape[:2]
+        x1, y1, x2, y2 = box
+        size = max(x2 - x1, y2 - y1)
+        side = int(size * 2.0) // 2 * 2
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2 + size * 0.08
+        sx1, sy1 = int(cx - side / 2), int(cy - side / 2)
+        pad = side
+        padded = cv2.copyMakeBorder(rgb, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+        square = padded[sy1 + pad: sy1 + pad + side, sx1 + pad: sx1 + pad + side]
+        frames = self._run(square, template, tmp, f"drawn{k}", do_crop=False)
+        frames = [cv2.resize(f, (side, side), interpolation=cv2.INTER_AREA) for f in frames]
+        # Keep only the part inside the photo.
+        rx1, ry1 = max(0, sx1), max(0, sy1)
+        rx2, ry2 = min(w, sx1 + side), min(h, sy1 + side)
+        ox, oy = rx1 - sx1, ry1 - sy1
+        frames = [f[oy: oy + (ry2 - ry1), ox: ox + (rx2 - rx1)] for f in frames]
+        mask = self._ellipse_mask(ry2 - ry1, rx2 - rx1, (x1 + x2) / 2 - rx1, (y1 + y2) / 2 - ry1, x2 - x1, y2 - y1)
+        return (rx1, ry1, rx2, ry2), frames, mask
+
+    @staticmethod
+    def _blend(base, face_frames, region, mask):
+        import cv2
+
+        rx1, ry1, rx2, ry2 = region
+        rh, rw = ry2 - ry1, rx2 - rx1
+        for i in range(len(base)):
+            frame = face_frames[i % len(face_frames)]
+            if frame.shape[:2] != (rh, rw):
+                frame = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_LINEAR)
+            area = base[i][ry1:ry2, rx1:rx2].astype(np.float32)
+            base[i][ry1:ry2, rx1:rx2] = (frame.astype(np.float32) * mask + area * (1 - mask)).astype(np.uint8)
 
 
 class FaceOrGentleEngine:
@@ -382,9 +461,9 @@ class FaceOrGentleEngine:
         self.gentle = GentleMotionEngine()
         self.name = faces.name
 
-    def generate(self, image, prompt, seconds, progress):
+    def generate(self, image, prompt, seconds, progress, faces=None):
         try:
-            return self.faces.generate(image, prompt, seconds, progress)
+            return self.faces.generate(image, prompt, seconds, progress, faces=faces)
         except NoFacesFound:
             progress(0.1, "No faces found, adding gentle motion instead")
             return self.gentle.generate(image, prompt, seconds, progress)

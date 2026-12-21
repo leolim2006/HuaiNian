@@ -26,11 +26,13 @@ jobs:
           pip install -r /tmp/req.txt onnxruntime
       - name: Run LivePortrait on a photo and the sample drawing
         run: python server/tests/liveportrait_smoke.py /tmp/lp-home /tmp/lp-out
-      - uses: actions/upload-artifact@v4
+      - name: Save test frames to the ci-output branch
         if: always()
-        with:
-          name: liveportrait-test-output
-          path: /tmp/lp-out
+        run: |
+          mkdir -p /tmp/pub && cp /tmp/lp-out/*.jpg /tmp/pub/ 2>/dev/null || true
+          cd /tmp/pub && git init -q -b ci-output && git add -A
+          git -c user.name=ci -c user.email=ci@local commit -qm "test frames ${GITHUB_SHA::7}" || exit 0
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-output
 
   windows-exe:
     needs: liveportrait-test

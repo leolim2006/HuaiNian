@@ -73,8 +73,9 @@ def lan_ip() -> str:
 # ---------------------------------------------------------------- jobs
 
 class Job:
-    def __init__(self, job_id: str, prompt: str, seconds: float):
+    def __init__(self, job_id: str, prompt: str, seconds: float, faces: Optional[list] = None):
         self.id = job_id
+        self.faces = faces
         self.prompt = prompt
         self.seconds = seconds
         self.status = "queued"  # queued, running, done, failed
@@ -122,12 +123,12 @@ class Worker:
         self.engine_status = "Ready"
         print(f"Engine ready: {engine.name} ({gpu})", flush=True)
 
-    def submit(self, image_bytes: bytes, prompt: str, seconds: float) -> Job:
+    def submit(self, image_bytes: bytes, prompt: str, seconds: float, faces: Optional[list] = None) -> Job:
         with self.lock:
             waiting = sum(1 for j in self.jobs.values() if j.status in ("queued", "running"))
             if waiting >= MAX_QUEUE:
                 raise HTTPException(429, "The server is busy. Try again in a few minutes.")
-            job = Job(uuid.uuid4().hex[:12], prompt, seconds)
+            job = Job(uuid.uuid4().hex[:12], prompt, seconds, faces)
             folder = self.cfg.jobs_dir / job.id
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "input.jpg").write_bytes(image_bytes)
@@ -162,7 +163,10 @@ class Worker:
             try:
                 image = Image.open(folder / "input.jpg")
                 image = ImageOps.exif_transpose(image).convert("RGB")
-                frames, fps = self.engine.generate(image, job.prompt, job.seconds, progress)
+                if job.faces and hasattr(self.engine, "faces"):
+                    frames, fps = self.engine.generate(image, job.prompt, job.seconds, progress, faces=job.faces)
+                else:
+                    frames, fps = self.engine.generate(image, job.prompt, job.seconds, progress)
                 out = folder / "video.mp4"
                 write_mp4(frames, fps, out)
                 job.height, job.width = frames[0].shape[:2]
@@ -254,6 +258,7 @@ def create_app(cfg: Config, worker: Worker) -> FastAPI:
         image: UploadFile = File(...),
         prompt: str = Form(""),
         seconds: float = Form(4.0),
+        faces: str = Form(""),
         x_huainian_token: Optional[str] = Header(None),
     ):
         check(x_huainian_token)
@@ -265,7 +270,14 @@ def create_app(cfg: Config, worker: Worker) -> FastAPI:
         except Exception:
             raise HTTPException(400, "That file isn't a photo.")
         seconds = max(2.0, min(float(seconds), 8.0))
-        job = worker.submit(data, prompt[:500], seconds)
+        boxes = None
+        if faces:
+            try:
+                parsed = json.loads(faces)
+                boxes = [[float(v) for v in b[:4]] for b in parsed if len(b) >= 4][:8]
+            except Exception:
+                raise HTTPException(400, "Face positions are not valid.")
+        job = worker.submit(data, prompt[:500], seconds, boxes)
         return job.to_dict(worker.position(job))
 
     @app.get("/jobs/{job_id}")
