@@ -1,5 +1,6 @@
 import SceneKit
 import UIKit
+import AVFoundation
 
 /// Plane sizes and texture crops for laying a GIF over a photo.
 enum OverlayLayout {
@@ -38,6 +39,8 @@ final class OverlayPlayer {
 
     var animation: GIFAnimation?
     var isTracked = false
+    private var videoPlayer: AVQueuePlayer?
+    private var looper: AVPlayerLooper?
     private(set) var revealed = false
 
     private let contentNode: SCNNode
@@ -96,7 +99,15 @@ final class OverlayPlayer {
         root.addChildNode(glowNode)
     }
 
-    var hasAnimation: Bool { animation != nil }
+    var hasAnimation: Bool { animation != nil || videoPlayer != nil }
+
+    /// Video clips play straight from the file as the plane's texture, looping and muted.
+    func prepareVideo(url: URL) {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+        videoPlayer = player
+    }
 
     func startLoadingPulse() {
         let pulse = SCNAction.repeatForever(.sequence([
@@ -108,10 +119,15 @@ final class OverlayPlayer {
 
     /// First appearance: show frame 0, fade in with a small settle, flash the glow.
     func reveal() {
-        guard let animation, !revealed else { return }
+        guard hasAnimation, !revealed else { return }
         revealed = true
-        material.diffuse.contents = animation.frames[0]
-        lastFrame = 0
+        if let videoPlayer {
+            material.diffuse.contents = videoPlayer
+            if isTracked { videoPlayer.play() }
+        } else if let animation {
+            material.diffuse.contents = animation.frames[0]
+            lastFrame = 0
+        }
         glowNode.removeAction(forKey: "pulse")
         glowNode.runAction(.sequence([
             .fadeOpacity(to: 0.65, duration: 0.12),
@@ -126,8 +142,10 @@ final class OverlayPlayer {
     func setVisible(_ visible: Bool) {
         if !visible {
             lastTime = nil // pause: the playhead stays where it is
+            videoPlayer?.pause()
         }
         guard revealed else { return }
+        if visible { videoPlayer?.play() }
         contentNode.removeAction(forKey: "fade")
         contentNode.runAction(.fadeOpacity(to: visible ? 1 : 0, duration: visible ? 0.2 : 0.35), forKey: "fade")
     }

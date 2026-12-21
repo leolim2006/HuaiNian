@@ -80,4 +80,7 @@ final class Memory {
     }
 
     var physicalWidthCM: Double { physicalWidth * 100 }
+
+    /// The animation file is a video clip (MP4/MOV) rather than a GIF.
+    var isVideoAnimation: Bool { MediaStore.isVideo(gifFilePath) }
 }

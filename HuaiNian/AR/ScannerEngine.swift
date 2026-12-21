@@ -261,6 +261,20 @@ final class ScannerEngine: NSObject, ARSCNViewDelegate, ARSessionDelegate {
     private func load(_ player: OverlayPlayer) {
         emit(.loading(player.id))
         let path = player.snapshot.gifPath
+        if player.snapshot.isVideo {
+            let url = MediaStore.url(for: path)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                emit(.failed("The animation for “\(player.snapshot.title)” couldn't be loaded."))
+                return
+            }
+            let tracked = lock.withLock { () -> Bool in
+                player.prepareVideo(url: url)
+                return player.isTracked
+            }
+            player.reveal()
+            if tracked { emit(.found(player.id)) }
+            return
+        }
         Task { [weak self] in
             let animation = await GIFCache.shared.animation(forRelativePath: path)
             guard let self else { return }

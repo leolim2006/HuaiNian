@@ -16,12 +16,11 @@ struct AddMemoryView: View {
     @State private var loadingPhoto = false
     @State private var showCamera = false
 
-    // GIF
-    @State private var gifData: Data?
-    @State private var gifToken = UUID()
-    @State private var gifInfo: MediaStore.GIFInfo?
-    @State private var gifItem: PhotosPickerItem?
-    @State private var loadingGIF = false
+    // Animation (GIF or video)
+    @State private var animation: PendingAnimation?
+    @State private var animationItem: PhotosPickerItem?
+    @State private var loadingAnimation = false
+    @State private var showAI = false
 
     // Details
     @State private var title = ""
@@ -41,14 +40,14 @@ struct AddMemoryView: View {
     @State private var errorMessage: String?
     @State private var saving = false
 
-    enum ImportTarget { case photo, gif }
+    enum ImportTarget { case photo, animation }
 
     private var photoAspect: Double {
         guard let photo, photo.size.height > 0 else { return 1.5 }
         return Double(photo.size.width / photo.size.height)
     }
 
-    private var canSave: Bool { photo != nil && gifData != nil && !saving && widthCM >= 3 }
+    private var canSave: Bool { photo != nil && animation != nil && !saving && widthCM >= 3 }
 
     var body: some View {
         NavigationStack {
@@ -91,9 +90,16 @@ struct AddMemoryView: View {
                 guard let item else { return }
                 Task { await loadPhoto(from: item) }
             }
-            .onChange(of: gifItem) { _, item in
+            .onChange(of: animationItem) { _, item in
                 guard let item else { return }
-                Task { await loadGIF(from: item) }
+                Task { await loadAnimation(from: item) }
+            }
+            .sheet(isPresented: $showAI) {
+                if let photo {
+                    AIGenerateView(photo: photo) { generated in
+                        withAnimation(.spring(duration: 0.35)) { animation = generated }
+                    }
+                }
             }
             .onChange(of: widthCM) { _, _ in checkQuality() }
             .fullScreenCover(isPresented: $showCamera) {
@@ -103,7 +109,7 @@ struct AddMemoryView: View {
                 .ignoresSafeArea()
             }
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: importTarget == .gif ? [.gif] : [.image]) { result in
+                          allowedContentTypes: importTarget == .animation ? AnimationLoader.fileTypes : [.image]) { result in
                 handleImport(result)
             }
             .alert("Something went wrong", isPresented: Binding(get: { errorMessage != nil },
@@ -156,35 +162,40 @@ struct AddMemoryView: View {
 
     private var gifSection: some View {
         CardSection(title: "2  The animation", systemImage: "sparkles") {
-            if let gifData {
-                GIFPlayerView(source: .data(token: gifToken, data: gifData))
-                    .aspectRatio(gifInfo?.aspect ?? 1.5, contentMode: .fit)
+            if let animation {
+                AnimationView(source: animation.source)
+                    .aspectRatio(animation.aspect, contentMode: .fit)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                if let info = gifInfo {
-                    Text(info.frameCount > 1 ? "\(info.frameCount) frames, loops forever" : "This GIF has a single frame, so it won't move.")
-                        .font(.footnote)
-                        .foregroundStyle(info.frameCount > 1 ? Theme.muted : .orange)
-                }
-            } else if loadingGIF {
-                ProgressView("Loading GIF…").frame(maxWidth: .infinity, minHeight: 100)
+                Text(animation.summary)
+                    .font(.footnote)
+                    .foregroundStyle(animation.isStill ? .orange : Theme.muted)
+            } else if loadingAnimation {
+                ProgressView("Loading animation…").frame(maxWidth: .infinity, minHeight: 100)
             } else {
-                Text("Choose the GIF that plays on top of the photo when you scan it.")
+                Text("Choose a GIF or video that plays on top of the photo, or let your AI create one.")
                     .font(.callout)
                     .foregroundStyle(Theme.muted)
             }
+            if photo != nil {
+                Button { showAI = true } label: {
+                    Label(animation == nil ? "Create with AI" : "Create a new one with AI", systemImage: "wand.and.stars")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PrimaryButtonStyle(compact: true))
+            }
             HStack(spacing: 8) {
-                PhotosPicker(selection: $gifItem, matching: .images, photoLibrary: .shared()) {
-                    Label(gifData == nil ? "Photos" : "Change", systemImage: "photo.on.rectangle")
+                PhotosPicker(selection: $animationItem, matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
+                    Label(animation == nil ? "Photos" : "Change", systemImage: "photo.on.rectangle")
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 Button {
-                    importTarget = .gif
+                    importTarget = .animation
                     showImporter = true
                 } label: { Label("Files", systemImage: "folder") }
                     .buttonStyle(SecondaryButtonStyle())
             }
-            if gifData != nil {
+            if animation != nil {
                 OverlayFitPicker(fit: $fit)
             }
         }
@@ -245,29 +256,14 @@ struct AddMemoryView: View {
         checkQuality()
     }
 
-    private func loadGIF(from item: PhotosPickerItem) async {
-        loadingGIF = true
-        defer { loadingGIF = false }
+    private func loadAnimation(from item: PhotosPickerItem) async {
+        loadingAnimation = true
+        defer { loadingAnimation = false }
         do {
-            if let transfer = try await item.loadTransferable(type: GIFTransfer.self) {
-                acceptGIF(transfer.data)
-            } else {
-                errorMessage = "That item isn't a GIF. Pick an animated GIF."
-            }
+            let loaded = try await AnimationLoader.load(from: item)
+            withAnimation(.spring(duration: 0.35)) { animation = loaded }
         } catch {
-            errorMessage = "That item isn't a GIF. Pick an animated GIF."
-        }
-    }
-
-    private func acceptGIF(_ data: Data) {
-        guard let info = MediaStore.gifInfo(data) else {
-            errorMessage = "That file isn't a GIF. Pick an animated GIF."
-            return
-        }
-        withAnimation(.spring(duration: 0.35)) {
-            gifData = data
-            gifInfo = info
-            gifToken = UUID()
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -276,6 +272,18 @@ struct AddMemoryView: View {
         case .failure(let error):
             errorMessage = error.localizedDescription
         case .success(let url):
+            if importTarget == .animation {
+                loadingAnimation = true
+                Task {
+                    defer { loadingAnimation = false }
+                    do {
+                        animation = try await AnimationLoader.load(fileURL: url)
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+                return
+            }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url) else {
@@ -283,8 +291,8 @@ struct AddMemoryView: View {
                 return
             }
             switch importTarget {
-            case .gif:
-                acceptGIF(data)
+            case .animation:
+                break
             case .photo:
                 guard let image = UIImage(data: data) else {
                     errorMessage = "That file isn't an image."
@@ -315,7 +323,7 @@ struct AddMemoryView: View {
     // MARK: Save
 
     private func save() {
-        guard let photo, let gifData else { return }
+        guard let photo, let animation else { return }
         saving = true
         let id = UUID()
         let titleValue = title
@@ -323,10 +331,11 @@ struct AddMemoryView: View {
         let date = hasDate ? captureDate : nil
         let width = widthCM / 100
         let fitValue = fit
+        let payload = animation.payload
         Task {
             do {
                 let files = try await Task.detached(priority: .userInitiated) {
-                    try MediaStore.save(id: id, photo: photo, gifData: gifData)
+                    try MediaStore.save(id: id, photo: photo, animation: payload)
                 }.value
                 let memory = Memory(id: id, title: titleValue, files: files, captureDate: date,
                                     physicalWidth: width, notes: notesValue, fit: fitValue)

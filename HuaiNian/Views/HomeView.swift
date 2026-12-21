@@ -8,6 +8,7 @@ struct HomeView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \Memory.dateAdded, order: .reverse) private var memories: [Memory]
     @State private var sampleError: String?
+    @State private var showStudio = false
 
     private var greeting: String {
         switch Calendar.current.component(.hour, from: .now) {
@@ -38,6 +39,13 @@ struct HomeView: View {
             }
             .background(Theme.paper.ignoresSafeArea())
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showStudio = true } label: {
+                        Label("AI Studio", systemImage: "wand.and.stars")
+                            .labelStyle(.titleAndIcon)
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(action: onAdd) {
                         Image(systemName: "plus")
@@ -49,6 +57,7 @@ struct HomeView: View {
                     .accessibilityLabel("Add memory")
                 }
             }
+            .sheet(isPresented: $showStudio) { AIStudioView() }
             .navigationDestination(for: Memory.self) { memory in
                 MemoryDetailView(memory: memory)
             }

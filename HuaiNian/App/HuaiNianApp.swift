@@ -1,8 +1,14 @@
 import SwiftUI
 import SwiftData
+import AVFoundation
 
 @main
 struct HuaiNianApp: App {
+    init() {
+        // Silent animations shouldn't stop the music someone is listening to.
+        try? AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
 /// Loads a stored photo or thumbnail from disk without blocking scrolling.
 struct ThumbnailView: View {
@@ -136,6 +137,109 @@ final class GIFPlayerUIView: UIView {
         CATransaction.setDisableActions(true)
         layer.contents = animation.frames[index]
         CATransaction.commit()
+    }
+}
+
+/// Any animation the app can show: a saved file (GIF or video), GIF data, or a video file not yet saved.
+enum AnimationSource: Equatable {
+    case file(String)
+    case gifData(token: UUID, data: Data)
+    case videoURL(URL)
+
+    static func == (lhs: AnimationSource, rhs: AnimationSource) -> Bool {
+        switch (lhs, rhs) {
+        case (.file(let a), .file(let b)): return a == b
+        case (.gifData(let a, _), .gifData(let b, _)): return a == b
+        case (.videoURL(let a), .videoURL(let b)): return a == b
+        default: return false
+        }
+    }
+}
+
+/// Plays a memory's animation, picking the GIF or video player as needed.
+struct AnimationView: View {
+    let source: AnimationSource
+    var fill = false
+
+    var body: some View {
+        switch source {
+        case .file(let path):
+            if MediaStore.isVideo(path) {
+                LoopingVideoView(url: MediaStore.url(for: path), fill: fill)
+            } else {
+                GIFPlayerView(source: .file(path), fill: fill)
+            }
+        case .gifData(let token, let data):
+            GIFPlayerView(source: .data(token: token, data: data), fill: fill)
+        case .videoURL(let url):
+            LoopingVideoView(url: url, fill: fill)
+        }
+    }
+}
+
+/// Silent, endlessly looping video.
+struct LoopingVideoView: UIViewRepresentable {
+    let url: URL
+    var fill = false
+
+    func makeUIView(context: Context) -> LoopingPlayerUIView {
+        LoopingPlayerUIView()
+    }
+
+    func updateUIView(_ view: LoopingPlayerUIView, context: Context) {
+        view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        view.url = url
+    }
+
+    static func dismantleUIView(_ view: LoopingPlayerUIView, coordinator: ()) {
+        view.stop()
+    }
+}
+
+final class LoopingPlayerUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+    private let player = AVQueuePlayer()
+    private var looper: AVPlayerLooper?
+
+    var url: URL? {
+        didSet {
+            guard url != oldValue else { return }
+            configure()
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        player.isMuted = true
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        playerLayer.player = player
+        playerLayer.videoGravity = .resizeAspect
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private func configure() {
+        looper?.disableLooping()
+        looper = nil
+        player.removeAllItems()
+        guard let url else { return }
+        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+        if window != nil { player.play() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { player.pause() } else { player.play() }
+    }
+
+    func stop() {
+        player.pause()
+        looper?.disableLooping()
+        looper = nil
+        player.removeAllItems()
     }
 }
 

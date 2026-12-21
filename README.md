@@ -11,10 +11,26 @@ HuaiNian (怀念, "to fondly remember" in Chinese) is a personal AR photo album 
 
 Everything is stored on the device in `Application Support/Memories/<id>/`, with SwiftData holding the records. No account and no internet connection are needed.
 
+## Your own AI (HuaiNian AI Server)
+
+HuaiNian can turn a still photo into a short moving clip with your own AI, running on your Windows laptop. The model is LTX-Video, an open-source image-to-video model from Lightricks, run through Hugging Face diffusers. Nothing goes to an outside AI company.
+
+1. Download `HuaiNian-AI-Server.exe` from the `server-latest` release and run it. If Windows SmartScreen warns, choose More info > Run anyway.
+2. The first run sets itself up. With an NVIDIA graphics card it downloads PyTorch and the model (several GB), which takes a while. Without one, it uses a gentle zoom effect instead of AI.
+3. A browser page opens with a QR code. In the app, open AI Studio and tap Scan pairing code.
+4. In Add Memory or Edit, tap Create with AI, type what should happen, and wait. The clip is saved with the memory like any other animation.
+
+The tray icon (bottom right of the taskbar) has Start, Stop, Pair a phone, Start with Windows (on by default), Share over internet and Quit.
+
+**Using it away from home.** Phones on the same Wi-Fi connect directly. For phones anywhere else, install Tailscale on the laptop, sign in, then choose Share over internet in the tray menu. It uses Tailscale Funnel to give the server a fixed https address. Pair phones again afterwards. The laptop must be on and awake for anyone to create videos, but scanning memories never needs the laptop.
+
+Server files live in `%LOCALAPPDATA%\HuaiNian` (runtime, models, logs, pairing code).
+
 ## Project layout
 
 ```
 project.yml                 XcodeGen spec (generates HuaiNian.xcodeproj)
+server/                     HuaiNian AI Server (Python) and Windows tray launcher
 .github/workflows/build.yml GitHub Actions: builds an unsigned .ipa on macOS
 HuaiNian/App                  App entry, tab bar
 HuaiNian/Model                SwiftData Memory model

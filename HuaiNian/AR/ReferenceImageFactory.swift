@@ -12,6 +12,7 @@ struct MemorySnapshot: Sendable {
     let photoAspect: Double
     let gifAspect: Double
     let fit: OverlayFit
+    let isVideo: Bool
 
     init(_ memory: Memory) {
         id = memory.id
@@ -22,6 +23,7 @@ struct MemorySnapshot: Sendable {
         photoAspect = memory.photoAspect
         gifAspect = memory.gifAspect
         fit = memory.overlayFit
+        isVideo = memory.isVideoAnimation
     }
 
     var cacheKey: String { "\(id.uuidString)|\(physicalWidth)|\(photoPath)" }

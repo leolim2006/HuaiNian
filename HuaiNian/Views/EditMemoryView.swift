@@ -16,10 +16,10 @@ struct EditMemoryView: View {
     @State private var captureDate = Date()
     @State private var widthCM = 15.2
     @State private var fit: OverlayFit = .fit
-    @State private var newGIF: Data?
-    @State private var newGIFToken = UUID()
-    @State private var newGIFAspect = 1.5
-    @State private var gifItem: PhotosPickerItem?
+    @State private var newAnimation: PendingAnimation?
+    @State private var animationItem: PhotosPickerItem?
+    @State private var showAI = false
+    @State private var photoForAI: UIImage?
     @State private var showImporter = false
     @State private var errorMessage: String?
     @State private var loaded = false
@@ -40,19 +40,30 @@ struct EditMemoryView: View {
 
                     CardSection(title: "Animation", systemImage: "sparkles") {
                         Group {
-                            if let newGIF {
-                                GIFPlayerView(source: .data(token: newGIFToken, data: newGIF))
-                                    .aspectRatio(newGIFAspect, contentMode: .fit)
+                            if let newAnimation {
+                                AnimationView(source: newAnimation.source)
+                                    .aspectRatio(newAnimation.aspect, contentMode: .fit)
                             } else {
-                                GIFPlayerView(source: .file(memory.gifFilePath))
+                                AnimationView(source: .file(memory.gifFilePath))
                                     .aspectRatio(memory.gifAspect, contentMode: .fit)
                             }
                         }
                         .frame(maxWidth: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
+                        Button {
+                            Task {
+                                photoForAI = await ImageCache.shared.image(memory.originalImagePath)
+                                showAI = photoForAI != nil
+                            }
+                        } label: {
+                            Label("Create a new one with AI", systemImage: "wand.and.stars")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(compact: true))
+
                         HStack(spacing: 8) {
-                            PhotosPicker(selection: $gifItem, matching: .images, photoLibrary: .shared()) {
+                            PhotosPicker(selection: $animationItem, matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
                                 Label("Replace from Photos", systemImage: "photo.on.rectangle")
                             }
                             .buttonStyle(SecondaryButtonStyle())
@@ -86,27 +97,34 @@ struct EditMemoryView: View {
                 }
             }
             .onAppear(perform: load)
-            .onChange(of: gifItem) { _, item in
+            .onChange(of: animationItem) { _, item in
                 guard let item else { return }
                 Task {
-                    if let transfer = try? await item.loadTransferable(type: GIFTransfer.self) {
-                        accept(transfer.data)
-                    } else {
-                        errorMessage = "That item isn't a GIF. Pick an animated GIF."
+                    do {
+                        newAnimation = try await AnimationLoader.load(from: item)
+                    } catch {
+                        errorMessage = error.localizedDescription
                     }
                 }
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.gif]) { result in
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: AnimationLoader.fileTypes) { result in
                 switch result {
                 case .failure(let error):
                     errorMessage = error.localizedDescription
                 case .success(let url):
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url) {
-                        accept(data)
-                    } else {
-                        errorMessage = MediaStore.StoreError.unreadable.localizedDescription
+                    Task {
+                        do {
+                            newAnimation = try await AnimationLoader.load(fileURL: url)
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showAI) {
+                if let photoForAI {
+                    AIGenerateView(photo: photoForAI) { generated in
+                        newAnimation = generated
                     }
                 }
             }
@@ -130,20 +148,11 @@ struct EditMemoryView: View {
         fit = memory.overlayFit
     }
 
-    private func accept(_ data: Data) {
-        guard let info = MediaStore.gifInfo(data) else {
-            errorMessage = "That file isn't a GIF. Pick an animated GIF."
-            return
-        }
-        newGIF = data
-        newGIFAspect = info.aspect
-        newGIFToken = UUID()
-    }
-
     private func save() {
         do {
-            if let newGIF {
-                let result = try MediaStore.replaceGIF(id: memory.id, oldPath: memory.gifFilePath, data: newGIF)
+            if let newAnimation {
+                let result = try MediaStore.replaceAnimation(id: memory.id, oldPath: memory.gifFilePath,
+                                                             animation: newAnimation.payload)
                 memory.gifFilePath = result.path
                 memory.gifAspect = result.aspect
             }

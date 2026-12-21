@@ -101,7 +101,7 @@ struct MemoryDetailView: View {
                 Label("Comes alive as", systemImage: "sparkles")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.muted)
-                GIFPlayerView(source: .file(memory.gifFilePath))
+                AnimationView(source: .file(memory.gifFilePath))
                     .aspectRatio(memory.gifAspect, contentMode: .fit)
                     .frame(maxWidth: .infinity)
                     .background(Theme.placeholder)

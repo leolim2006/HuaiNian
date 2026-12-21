@@ -1,6 +1,7 @@
 import UIKit
 import ImageIO
 import UniformTypeIdentifiers
+import AVFoundation
 
 /// Copies photos and GIFs into the app's own storage (Application Support/Memories/<id>/).
 /// Nothing points back to the Photos library, so memories survive even if the originals are deleted.
@@ -42,7 +43,17 @@ enum MediaStore {
 
     // MARK: Saving
 
-    static func save(id: UUID, photo: UIImage, gifData: Data) throws -> SavedFiles {
+    /// The animation that plays over a photo: an animated GIF or a video clip (MP4/MOV).
+    struct AnimationPayload {
+        enum Kind {
+            case gif(Data)
+            case video(URL)
+        }
+        let kind: Kind
+        let aspect: Double
+    }
+
+    static func save(id: UUID, photo: UIImage, animation: AnimationPayload) throws -> SavedFiles {
         let dir = directory(for: id)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -56,16 +67,16 @@ enum MediaStore {
         let thumbPath = "\(id.uuidString)/thumb.jpg"
         try thumbData.write(to: url(for: thumbPath), options: .atomic)
 
-        let gif = try writeGIF(id: id, data: gifData)
+        let written = try writeAnimation(id: id, animation: animation)
         let aspect = full.size.height > 0 ? Double(full.size.width / full.size.height) : 1
-        return SavedFiles(photoPath: photoPath, gifPath: gif.path, thumbPath: thumbPath,
-                          photoAspect: aspect, gifAspect: gif.aspect)
+        return SavedFiles(photoPath: photoPath, gifPath: written.path, thumbPath: thumbPath,
+                          photoAspect: aspect, gifAspect: written.aspect)
     }
 
-    /// Writes a new GIF next to the photo and removes the old one.
-    static func replaceGIF(id: UUID, oldPath: String, data: Data) throws -> (path: String, aspect: Double) {
+    /// Writes a new animation next to the photo and removes the old one.
+    static func replaceAnimation(id: UUID, oldPath: String, animation: AnimationPayload) throws -> (path: String, aspect: Double) {
         try FileManager.default.createDirectory(at: directory(for: id), withIntermediateDirectories: true)
-        let result = try writeGIF(id: id, data: data)
+        let result = try writeAnimation(id: id, animation: animation)
         if oldPath != result.path {
             try? FileManager.default.removeItem(at: url(for: oldPath))
         }
@@ -76,12 +87,41 @@ enum MediaStore {
         try? FileManager.default.removeItem(at: directory(for: id))
     }
 
-    private static func writeGIF(id: UUID, data: Data) throws -> (path: String, aspect: Double) {
-        guard let info = gifInfo(data) else { throw StoreError.notAGIF }
+    private static func writeAnimation(id: UUID, animation: AnimationPayload) throws -> (path: String, aspect: Double) {
         // A fresh file name each time keeps caches from showing an old animation.
-        let path = "\(id.uuidString)/animation-\(UUID().uuidString.prefix(8)).gif"
-        try data.write(to: url(for: path), options: .atomic)
-        return (path, info.aspect)
+        let stem = "\(id.uuidString)/animation-\(UUID().uuidString.prefix(8))"
+        switch animation.kind {
+        case .gif(let data):
+            guard let info = gifInfo(data) else { throw StoreError.notAGIF }
+            let path = stem + ".gif"
+            try data.write(to: url(for: path), options: .atomic)
+            return (path, info.aspect)
+        case .video(let source):
+            let ext = source.pathExtension.isEmpty ? "mp4" : source.pathExtension.lowercased()
+            let path = stem + "." + ext
+            let destination = url(for: path)
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.copyItem(at: source, to: destination)
+            return (path, animation.aspect)
+        }
+    }
+
+    static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
+
+    static func isVideo(_ relativePath: String) -> Bool {
+        videoExtensions.contains((relativePath as NSString).pathExtension.lowercased())
+    }
+
+    /// Width / height of a video as it is displayed (rotation applied).
+    static func videoAspect(url: URL) async -> Double? {
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) else {
+            return nil
+        }
+        let rect = CGRect(origin: .zero, size: size).applying(transform)
+        guard abs(rect.height) > 0 else { return nil }
+        return Double(abs(rect.width) / abs(rect.height))
     }
 
     // MARK: Inspection

@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import CoreTransferable
 import UniformTypeIdentifiers
 
@@ -10,6 +11,114 @@ struct GIFTransfer: Transferable {
         DataRepresentation(importedContentType: .gif) { data in
             GIFTransfer(data: data)
         }
+    }
+}
+
+/// Imports a video from the Photos picker as a file copy we own.
+struct VideoTransfer: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { video in
+            SentTransferredFile(video.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("import-\(UUID().uuidString).\(ext)")
+            try FileManager.default.copyItem(at: received.file, to: copy)
+            return VideoTransfer(url: copy)
+        }
+    }
+}
+
+/// An animation that has been picked or generated but not saved yet.
+struct PendingAnimation: Identifiable {
+    enum Kind {
+        case gif(Data)
+        case video(URL)
+    }
+
+    let id = UUID()
+    let kind: Kind
+    let aspect: Double
+    let frameCount: Int?
+
+    var source: AnimationSource {
+        switch kind {
+        case .gif(let data): return .gifData(token: id, data: data)
+        case .video(let url): return .videoURL(url)
+        }
+    }
+
+    var payload: MediaStore.AnimationPayload {
+        switch kind {
+        case .gif(let data): return .init(kind: .gif(data), aspect: aspect)
+        case .video(let url): return .init(kind: .video(url), aspect: aspect)
+        }
+    }
+
+    var summary: String {
+        switch kind {
+        case .gif:
+            if let frameCount, frameCount > 1 { return "GIF · \(frameCount) frames, loops forever" }
+            return "This GIF has a single frame, so it won't move."
+        case .video:
+            return "Video clip · loops silently over the photo"
+        }
+    }
+
+    var isStill: Bool {
+        if case .gif = kind, let frameCount { return frameCount <= 1 }
+        return false
+    }
+}
+
+enum AnimationLoader {
+    enum LoadError: LocalizedError {
+        case unsupported
+        var errorDescription: String? { "Pick an animated GIF or a video." }
+    }
+
+    static let fileTypes: [UTType] = [.gif, .movie, .mpeg4Movie, .quickTimeMovie]
+
+    static func load(from item: PhotosPickerItem) async throws -> PendingAnimation {
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .gif) }),
+           let gif = try? await item.loadTransferable(type: GIFTransfer.self),
+           let pending = fromGIF(gif.data) {
+            return pending
+        }
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }),
+           let video = try await item.loadTransferable(type: VideoTransfer.self) {
+            return try await fromVideo(video.url)
+        }
+        throw LoadError.unsupported
+    }
+
+    /// Loads a file picked in the Files app (security-scoped URL).
+    static func load(fileURL: URL) async throws -> PendingAnimation {
+        let scoped = fileURL.startAccessingSecurityScopedResource()
+        defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+        if MediaStore.videoExtensions.contains(fileURL.pathExtension.lowercased()) {
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("import-\(UUID().uuidString).\(fileURL.pathExtension.lowercased())")
+            try FileManager.default.copyItem(at: fileURL, to: copy)
+            return try await fromVideo(copy)
+        }
+        let data = try Data(contentsOf: fileURL)
+        guard let pending = fromGIF(data) else { throw LoadError.unsupported }
+        return pending
+    }
+
+    static func fromGIF(_ data: Data) -> PendingAnimation? {
+        guard let info = MediaStore.gifInfo(data) else { return nil }
+        return PendingAnimation(kind: .gif(data), aspect: info.aspect, frameCount: info.frameCount)
+    }
+
+    static func fromVideo(_ url: URL, knownAspect: Double? = nil) async throws -> PendingAnimation {
+        var aspect = knownAspect
+        if aspect == nil { aspect = await MediaStore.videoAspect(url: url) }
+        guard let aspect else { throw LoadError.unsupported }
+        return PendingAnimation(kind: .video(url), aspect: aspect, frameCount: nil)
     }
 }
 

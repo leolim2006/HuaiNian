@@ -23,6 +23,9 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSCameraUsageDescription: HuaiNian uses the camera to recognise your printed photos and play their memories on top of them.
         NSPhotoLibraryUsageDescription: HuaiNian reads the date a photo was originally taken so your memories stay in the right order.
+        NSLocalNetworkUsageDescription: HuaiNian connects to the HuaiNian AI Server on your laptop to create animations.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         UILaunchScreen:
           UIColorName: AccentColor
         UISupportedInterfaceOrientations:

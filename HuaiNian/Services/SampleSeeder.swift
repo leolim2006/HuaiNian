@@ -20,7 +20,9 @@ enum SampleSeeder {
         }
         let gifData = try Data(contentsOf: gifURL)
         let id = UUID()
-        let files = try MediaStore.save(id: id, photo: photo, gifData: gifData)
+        let aspect = MediaStore.gifInfo(gifData)?.aspect ?? 1.6
+        let files = try MediaStore.save(id: id, photo: photo,
+                                        animation: .init(kind: .gif(gifData), aspect: aspect))
         let memory = Memory(id: id,
                             title: "Happy Birthday Mummy",
                             files: files,
