@@ -1,0 +1,45 @@
+name: Build HuaiNian
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Build for iPhone (unsigned)
+        run: |
+          xcodebuild -project HuaiNian.xcodeproj -scheme HuaiNian -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -80; tail -60 build.log; exit 1; }
+          echo "Warnings: $(grep -c 'warning:' build.log || true)"
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/HuaiNian.app Payload/
+          zip -qry HuaiNian-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HuaiNian-unsigned-ipa
+          path: HuaiNian-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
