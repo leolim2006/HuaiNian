@@ -98,6 +98,11 @@ enum AIError: LocalizedError {
     }
 }
 
+/// FastAPI error body: {"detail": "..."}
+private struct ServerErrorDetail: Decodable {
+    let detail: String
+}
+
 /// Talks to the HuaiNian AI Server over HTTP.
 final class AIClient {
     let config: AIServerConfig
@@ -210,11 +215,10 @@ final class AIClient {
         }
         guard let http = response as? HTTPURLResponse else { throw AIError.unreachable }
         guard (200..<300).contains(http.statusCode) else {
-            struct Detail: Decodable { let detail: String }
             if http.statusCode == 401 {
                 throw AIError.server("The pairing code is wrong. Pair this phone again.")
             }
-            let message = (try? JSONDecoder().decode(Detail.self, from: data))?.detail
+            let message = (try? JSONDecoder().decode(ServerErrorDetail.self, from: data))?.detail
             throw AIError.server(message ?? "The AI server returned error \(http.statusCode).")
         }
         do {
