@@ -164,6 +164,95 @@ class LTXEngine:
         return frames, fps
 
 
+class LTXDistilledEngine:
+    """LTX-Video 2B 0.9.8 distilled: about 8 steps instead of 30, so roughly 3-4x faster.
+    Text encoder and VAE come from the base repo already downloaded; the new transformer
+    and VAE weights come from the single 0.9.8 distilled file."""
+
+    is_ai = True
+    BASE = "Lightricks/LTX-Video"
+    FILE = "https://huggingface.co/Lightricks/LTX-Video/blob/main/ltxv-2b-0.9.8-distilled.safetensors"
+    TIMESTEPS = [1000, 993, 987, 981, 975, 909, 725, 0.03]
+
+    def __init__(self, vram_gb: float, status: Callable[[str], None], device: str = "cuda", quantize: bool = True):
+        import torch
+        from diffusers import AutoencoderKLLTXVideo, LTXConditionPipeline, LTXVideoTransformer3DModel
+        from transformers import T5EncoderModel
+
+        self.torch = torch
+        self.device = device
+        dtype = torch.bfloat16
+        status("Downloading / loading LTX-Video 0.9.8 distilled (first time about 6 GB)…")
+        if quantize:
+            from diffusers import BitsAndBytesConfig as DiffusersBnb
+            from transformers import BitsAndBytesConfig as TransformersBnb
+
+            transformer = LTXVideoTransformer3DModel.from_single_file(
+                self.FILE, torch_dtype=dtype, quantization_config=DiffusersBnb(load_in_8bit=True))
+            text_encoder = T5EncoderModel.from_pretrained(
+                self.BASE, subfolder="text_encoder", torch_dtype=dtype,
+                quantization_config=TransformersBnb(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                                                    bnb_4bit_compute_dtype=dtype))
+            self.mode = "distilled, video 8-bit, text 4-bit"
+        else:
+            transformer = LTXVideoTransformer3DModel.from_single_file(self.FILE, torch_dtype=dtype)
+            text_encoder = T5EncoderModel.from_pretrained(self.BASE, subfolder="text_encoder", torch_dtype=dtype)
+            self.mode = "distilled"
+        vae = AutoencoderKLLTXVideo.from_single_file(self.FILE, torch_dtype=dtype)
+        pipe = LTXConditionPipeline.from_pretrained(
+            self.BASE, transformer=transformer, text_encoder=text_encoder, vae=vae, torch_dtype=dtype)
+        if device == "cuda":
+            pipe.enable_model_cpu_offload()
+        pipe.vae.enable_tiling()
+        self.pipe = pipe
+        if vram_gb >= 12:
+            self.long_side, self.max_seconds = 768, 8.0
+        elif vram_gb >= 8:
+            self.long_side, self.max_seconds = 704, 6.0
+        else:
+            self.long_side, self.max_seconds = 640, 5.0
+        self.name = f"LTX-Video 0.9.8 fast ({self.mode})"
+
+    def generate(self, image: Image.Image, prompt: str, seconds: float, progress: Progress,
+                 width: int | None = None, num_frames: int | None = None) -> Frames:
+        from diffusers.pipelines.ltx.pipeline_ltx_condition import LTXVideoCondition
+
+        torch = self.torch
+        fps = 24
+        w, h = fit_size(image, width or self.long_side, 32)
+        frames_wanted = int(min(seconds, self.max_seconds) * fps)
+        n = num_frames or max(25, (frames_wanted // 8) * 8 + 1)
+        full_prompt = f"{prompt.strip().rstrip('.')}. {STYLE_SUFFIX}" if prompt.strip() else STYLE_SUFFIX
+        steps = len(self.TIMESTEPS)
+
+        def on_step(pipe, step, timestep, kwargs):
+            progress(0.05 + 0.85 * (step + 1) / steps, f"Dreaming step {step + 1} of {steps}")
+            return kwargs
+
+        progress(0.03, "Preparing the photo")
+        picture = image.convert("RGB").resize((w, h), Image.LANCZOS)
+        result = self.pipe(
+            conditions=[LTXVideoCondition(image=picture, frame_index=0)],
+            prompt=full_prompt,
+            negative_prompt=NEGATIVE,
+            width=w,
+            height=h,
+            num_frames=n,
+            timesteps=self.TIMESTEPS,
+            guidance_scale=1.0,
+            decode_timestep=0.05,
+            decode_noise_scale=0.025,
+            image_cond_noise_scale=0.0,
+            generator=torch.Generator(device="cpu").manual_seed(random.randint(0, 2**31 - 1)),
+            callback_on_step_end=on_step,
+        )
+        progress(0.95, "Finishing the video")
+        frames = [np.array(f.convert("RGB")) for f in result.frames[0]]
+        if self.device == "cuda":
+            torch.cuda.empty_cache()
+        return frames, fps
+
+
 class NoFacesFound(Exception):
     pass
 
@@ -497,7 +586,7 @@ def detect_gpu() -> Tuple[bool, float, str]:
 
 
 def load_engine(force: str | None, status: Callable[[str], None], home: Path | None = None):
-    """Default: LTX-Video (compact 8-bit/4-bit mode on 6-10 GB cards).
+    """Default: LTX-Video 0.9.8 distilled (fast), falling back to the original LTX-Video.
     LivePortrait is kept as an option: --engine liveportrait."""
     home = home or Path(__file__).with_name("models")
     if force == "gentle":
@@ -513,6 +602,11 @@ def load_engine(force: str | None, status: Callable[[str], None], home: Path | N
         except Exception as exc:
             print(f"LivePortrait failed to load: {exc!r}", flush=True)
             return GentleMotionEngine(), f"LivePortrait failed to load, using gentle motion: {exc}"
+    if force != "ltx":
+        try:
+            return LTXDistilledEngine(vram, status), desc
+        except Exception as exc:
+            print(f"LTX-Video distilled failed to load, trying the original: {exc!r}", flush=True)
     try:
         return LTXEngine(vram, status), desc
     except Exception as exc:  # out of memory, download failure, etc.
