@@ -77,24 +77,43 @@ class LTXEngine:
 
         self.torch = torch
         self.vram_gb = vram_gb
-        status("Downloading / loading the LTX-Video model (first time is several GB)…")
+        status("Downloading / loading the LTX-Video model (first time is about 15 GB, be patient)…")
         pipe = LTXImageToVideoPipeline.from_pretrained(self.MODEL_ID, torch_dtype=torch.bfloat16)
         if vram_gb >= 20:
             pipe.to("cuda")
-        else:
-            # Keeps only the part in use on the GPU. Slower, but fits 8-16 GB cards.
+            self.mode = "full"
+        elif vram_gb >= 11:
+            # Keeps only the model part in use on the GPU.
             pipe.enable_model_cpu_offload()
+            self.mode = "offload"
+        else:
+            # Laptop GPUs (6-10 GB): store the transformer in 8-bit and stream every part
+            # onto the GPU piece by piece. Slower, but fits small cards.
+            from diffusers.hooks import apply_group_offloading
+
+            gpu, cpu = torch.device("cuda"), torch.device("cpu")
+            pipe.transformer.enable_layerwise_casting(storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16)
+            pipe.transformer.enable_group_offload(onload_device=gpu, offload_device=cpu,
+                                                  offload_type="leaf_level", use_stream=True)
+            apply_group_offloading(pipe.text_encoder, onload_device=gpu, offload_type="block_level", num_blocks_per_group=2)
+            apply_group_offloading(pipe.vae, onload_device=gpu, offload_type="leaf_level")
+            self.mode = "low-memory"
         pipe.vae.enable_tiling()
         self.pipe = pipe
-        self.long_side = 768 if vram_gb >= 12 else 640
+        if vram_gb >= 12:
+            self.long_side, self.max_seconds = 768, 8.0
+        elif vram_gb >= 8:
+            self.long_side, self.max_seconds = 640, 6.0
+        else:
+            self.long_side, self.max_seconds = 512, 4.0
         self.steps = 30
-        self.name = f"LTX-Video on GPU ({vram_gb:.0f} GB)"
+        self.name = f"LTX-Video on GPU ({vram_gb:.0f} GB, {self.mode})"
 
     def generate(self, image: Image.Image, prompt: str, seconds: float, progress: Progress) -> Frames:
         torch = self.torch
         fps = 24
         w, h = fit_size(image, self.long_side, 32)
-        frames_wanted = int(seconds * fps)
+        frames_wanted = int(min(seconds, self.max_seconds) * fps)
         num_frames = max(25, (frames_wanted // 8) * 8 + 1)  # LTX needs 8k+1 frames
         full_prompt = f"{prompt.strip().rstrip('.')}. {STYLE_SUFFIX}" if prompt.strip() else STYLE_SUFFIX
         steps = self.steps
@@ -131,7 +150,8 @@ def detect_gpu() -> Tuple[bool, float, str]:
         return False, 0.0, "No CUDA GPU available"
     props = torch.cuda.get_device_properties(0)
     vram = props.total_memory / 1024**3
-    return vram >= 6, vram, f"{props.name}, {vram:.1f} GB"
+    # A "6 GB" card reports slightly under 6 GiB, so the cut-off sits a little lower.
+    return vram >= 5.5, vram, f"{props.name}, {vram:.1f} GB"
 
 
 def load_engine(force: str | None, status: Callable[[str], None]):

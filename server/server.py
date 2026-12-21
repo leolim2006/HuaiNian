@@ -339,6 +339,10 @@ code{{background:#f3ebe0;padding:3px 8px;border-radius:8px;font-size:18px}} p{{c
 
 
 def main():
+    if os.name == "nt":
+        # The default Windows event loop logs harmless "connection reset" tracebacks when a phone disconnects.
+        import asyncio
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", default=str(Path(__file__).with_name("data")))
     parser.add_argument("--port", type=int, default=8765)
