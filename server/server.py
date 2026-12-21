@@ -234,6 +234,17 @@ def write_mp4(frames, fps: int, path: Path):
 
 def create_app(cfg: Config, worker: Worker) -> FastAPI:
     app = FastAPI(title="HuaiNian AI", version=VERSION, docs_url=None, redoc_url=None)
+    # The HuaiNian website (Cloudflare Pages or npm run dev) calls this server from the browser.
+    # Every API call still needs the pairing code, so allowing any origin is safe here.
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+        max_age=86400,
+    )
 
     def check(token: Optional[str]):
         if not token or not secrets.compare_digest(token, cfg.token):
