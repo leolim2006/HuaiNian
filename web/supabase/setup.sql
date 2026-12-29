@@ -72,3 +72,11 @@ alter table public.heartbeat enable row level security;
 grant select on public.heartbeat to anon;
 drop policy if exists "anyone reads heartbeat" on public.heartbeat;
 create policy "anyone reads heartbeat" on public.heartbeat for select using (true);
+
+-- Keep-alive write: a daily GitHub job calls this so the free project shows real activity.
+create or replace function public.ping() returns timestamptz
+language sql security definer set search_path = public as $$
+  update public.heartbeat set at = now() where id = 1 returning at;
+$$;
+revoke all on function public.ping() from public;
+grant execute on function public.ping() to anon;
