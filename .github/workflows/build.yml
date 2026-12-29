@@ -5,6 +5,9 @@ on:
     paths-ignore:
       - "server/**"
       - ".github/workflows/server.yml"
+      - "web/**"
+      - ".github/workflows/keepalive.yml"
+      - ".gitignore"
   workflow_dispatch:
 
 permissions:
